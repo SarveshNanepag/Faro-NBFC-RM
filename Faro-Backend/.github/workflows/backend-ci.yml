@@ -1,0 +1,103 @@
+
+name: Faro Backend CI/CD
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faro-backend-production
+  cancel-in-progress: false
+
+jobs:
+
+  # =====================================
+  # CI - CONTINUOUS INTEGRATION
+  # =====================================
+
+  backend-check:
+    name: Backend CI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q app
+
+      - name: Check dependencies
+        run: |
+          pip check
+
+
+  # =====================================
+  # CD - CONTINUOUS DEPLOYMENT
+  # =====================================
+
+  backend-deploy:
+    name: Backend CD
+    needs: backend-check
+    runs-on: [self-hosted, Linux, X64, faro-backend]
+
+    steps:
+
+      # Fetch and update existing production repository
+      - name: Update production code
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /home/ubuntu/Faro/Faro-Backend
+
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch origin main
+
+          git reset --hard "$GITHUB_SHA"
+
+      # Install updated dependencies
+      - name: Install dependencies
+        run: |
+          cd /home/ubuntu/Faro/Faro-Backend
+          ./venv/bin/python -m pip install -r requirements.txt
+
+      # Restart backend
+      - name: Restart backend
+        run: |
+          sudo /usr/bin/systemctl restart faro-backend
+
+      # Verify backend service
+      - name: Verify backend
+        run: |
+          sudo /usr/bin/systemctl is-active faro-backend
+
+      # Check API response
+      - name: Check backend API
+        run: |
+          for attempt in {1..10}; do
+            if curl --fail --silent http://127.0.0.1:8000/; then
+              echo "Backend API is responding."
+              exit 0
+            fi
+
+            echo "Waiting for backend..."
+            sleep 3
+          done
+
+          echo "Backend health check failed."
+          exit 1

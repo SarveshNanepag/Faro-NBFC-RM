@@ -1,0 +1,116 @@
+
+name: Faro Frontend CI/CD
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faro-frontend-production
+  cancel-in-progress: false
+
+jobs:
+
+  # =====================================
+  # CI - CONTINUOUS INTEGRATION
+  # =====================================
+
+  frontend-check:
+    name: Frontend CI
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          npm ci
+
+
+      - name: Build frontend
+        run: |
+          npm run build
+
+
+  # =====================================
+  # CD - CONTINUOUS DEPLOYMENT
+  # =====================================
+
+  frontend-deploy:
+    name: Frontend CD
+    needs: frontend-check
+    runs-on: [self-hosted, Linux, X64, faro-frontend]
+
+    steps:
+
+      # Fetch and update existing production repository
+      - name: Update production code
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /home/ubuntu/Faro/Faro-Frontend
+
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch origin main
+
+          unset AUTH
+
+          git reset --hard "$GITHUB_SHA"
+
+          echo "Frontend code updated successfully."
+
+      # Check Node.js and npm
+      - name: Check Node and NPM versions
+        run: |
+          node -v
+          npm -v
+
+      # Install updated dependencies
+      - name: Install dependencies
+        run: |
+          cd /home/ubuntu/Faro/Faro-Frontend
+          npm ci
+
+      # Build frontend
+      - name: Build frontend
+        run: |
+          cd /home/ubuntu/Faro/Faro-Frontend
+          npm run build
+
+      # Verify frontend deployment
+      - name: Verify frontend
+        run: |
+          cd /home/ubuntu/Faro/Faro-Frontend
+
+          test -s dist/index.html
+
+          echo "Frontend build completed successfully."
+
+      # Check frontend response
+      - name: Check frontend
+        run: |
+          for attempt in {1..10}; do
+            if curl --fail --silent http://127.0.0.1/ > /dev/null; then
+              echo "Frontend is responding."
+              exit 0
+            fi
+
+            echo "Waiting for frontend..."
+            sleep 3
+          done
+
+          echo "Frontend health check failed."
+          exit 1
